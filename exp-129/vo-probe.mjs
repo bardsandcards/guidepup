@@ -7,7 +7,6 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { voiceOver } = require("../lib/index.js");
 const {
-  mountGuidepupPreferences,
   unmountGuidepupPreferences,
 } = require("../lib/macOS/VoiceOver/preferences");
 const { start: startVO } = require("../lib/macOS/VoiceOver/start");
@@ -19,12 +18,12 @@ const {
 } = require("../lib/macOS/VoiceOver/waitForNotRunning");
 
 const SOCKET_PATH = "/tmp/at_driver_generic/driver.socket";
-const SCR_VOICE_KEY =
+const SCR_VOICE_DEFAULT =
   "SCRCategories_SCRCategorySystemWide_SCRSpeechLanguages_default_SCRSpeechComponentSettings_SCRVoiceIdentifier";
-const SCR_CUSTOM_KEY =
-  "SCRCategories_SCRCategorySystemWide_SCRSpeechLanguages_default_SCRSpeechComponentSettings_SCRVoiceUseCustomizedVoiceSettings";
-const DEFAULT_PLIST =
-  "/Volumes/GuidepupVoiceOverPreferences/VoiceOver/VoiceOver4.portable/default.plist";
+const SCR_VOICE_EN =
+  "SCRCategories_SCRCategorySystemWide_SCRSpeechLanguages_en_SCRSpeechComponentSettings_SCRVoiceIdentifier";
+const SCR_VOICE_EN_US =
+  "SCRCategories_SCRCategorySystemWide_SCRSpeechLanguages_en-US_SCRSpeechComponentSettings_SCRVoiceIdentifier";
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -80,9 +79,7 @@ function startLogStream(logFile) {
   const out = fs.openSync(logFile, "w");
   const predicate = [
     'subsystem == "com.bocoup.MacOSATDriverServer"',
-    'subsystem == "com.apple.Accessibility"',
-    'subsystem == "com.apple.TextToSpeech"',
-    '(process == "VoiceOver" AND (eventMessage CONTAINS[c] "voice" OR eventMessage CONTAINS[c] "speech" OR eventMessage CONTAINS[c] "synth" OR eventMessage CONTAINS[c] "bocoup" OR eventMessage CONTAINS[c] "portable" OR eventMessage CONTAINS[c] "SCRVoice" OR eventMessage CONTAINS[c] "fallback"))',
+    '(subsystem == "com.apple.Accessibility" AND (category == "TTSSpeechQueue" OR category == "CoreSynthesizer" OR category == "AXTTSCommon"))',
   ].join(" OR ");
   const child = spawn(
     "/usr/bin/log",
@@ -104,28 +101,20 @@ function summarizeLog(logFile) {
     .split("\n")
     .filter(
       (l) =>
-        /bocoup|MacOSATDriver|SCRVoice|VoiceIdentifier|voice|synth|CoreSynthesizer|TTSSpeechQueue|SpeechVoiceIdentifier|AudioUnit|ausp|daniel|Samantha|fallback|wildcard|Utterance/i.test(
+        /Run Item =>|Utterance \[|Migrating|bocoup|MacOSATDriver|synthesiz|error|fallback|MauiAUSP/i.test(
           l,
         ),
     );
-  const unique = [];
-  const seen = new Set();
-  for (const l of lines) {
-    const key = l.replace(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+\s+/, "");
-    if (!seen.has(key)) {
-      seen.add(key);
-      unique.push(l);
-    }
-  }
-  console.log(`  log matches (${lines.length} total, ${unique.length} unique, showing up to 40):`);
-  for (const l of unique.slice(0, 40)) {
-    console.log("   ", l.slice(0, 220));
+  console.log(`  key log lines (${lines.length} total, showing up to 25):`);
+  for (const l of lines.slice(0, 25)) {
+    console.log("   ", l.slice(0, 240));
   }
 }
 
 function speakWithVoiceOver(text) {
-  const script = `tell application "VoiceOver" to output "${text}"`;
-  return run("/usr/bin/osascript", ["-e", script], { timeout: 10000 });
+  return run("/usr/bin/osascript", ["-e", `tell application "VoiceOver" to output "${text}"`], {
+    timeout: 10000,
+  });
 }
 
 async function runCase(name, events, fn) {
@@ -133,7 +122,7 @@ async function runCase(name, events, fn) {
   const startIdx = events.length;
   const logFile = `/tmp/vo-probe-${name.replace(/[^a-z0-9]+/gi, "-")}.log`;
   const logger = startLogStream(logFile);
-  await delay(1000);
+  await delay(800);
   try {
     await fn();
   } catch (err) {
@@ -161,129 +150,129 @@ async function main() {
   const { server, events } = await startSocketServer();
 
   try {
-    // Case 0: say sanity check
-    await runCase("case0-say-probe", events, async () => {
-      console.log("  say:", run("say", ["-v", "MacOSATDriverServerExtensionVoice", "case 0 say probe"]));
+    // Case 0: Direct SCRSpeechSynthesizer test (same ObjC class VoiceOver uses!)
+    await runCase("case0-direct-SCRSpeechSynthesizer", events, async () => {
+      const swiftCode = `
+import Foundation
+import ObjectiveC
+dlopen("/System/Library/PrivateFrameworks/ScreenReader.framework/ScreenReader", RTLD_NOW)
+dlopen("/System/Library/PrivateFrameworks/TextToSpeech.framework/TextToSpeech", RTLD_NOW)
+let vid = "${voiceId}"
+let scrCls = NSClassFromString("SCRSpeechSynthesizer") as! NSObject.Type
+if let voices = scrCls.perform(NSSelectorFromString("availableVoices"))?.takeUnretainedValue() as? [String] {
+  print("SCRSpeechSynthesizer.availableVoices has bocoup:", voices.filter { $0.contains("bocoup") || $0.contains("MacOSATDriver") })
+}
+let ttsCls = NSClassFromString("TTSSpeechSynthesizer") as! NSObject.Type
+let ttsVoice = ttsCls.perform(NSSelectorFromString("voiceForIdentifier:"), with: vid)?.takeUnretainedValue()
+print("TTSSpeechSynthesizer.voiceForIdentifier:", ttsVoice as Any)
+
+let alloc = scrCls.perform(NSSelectorFromString("alloc"))!.takeUnretainedValue() as! NSObject
+let synth = alloc.perform(NSSelectorFromString("initWithVoice:"), with: vid)!.takeUnretainedValue() as! NSObject
+print("SCRSpeechSynthesizer voice:", synth.perform(NSSelectorFromString("voice"))?.takeUnretainedValue() as Any)
+_ = synth.perform(NSSelectorFromString("startSpeakingString:"), with: "hello from direct SCRSpeechSynthesizer")
+RunLoop.current.run(until: Date(timeIntervalSinceNow: 2.5))
+`;
+      console.log(run("swift", ["-e", swiftCode], { timeout: 20000 }));
     });
 
-    // Case 1: Bocoup baseline (NO Guidepup portable prefs)
-    await runCase("case1-bocoup-baseline", events, async () => {
+    // Case 1: Set via AXSettings.setSpeechVoiceIdentifier:forLanguage:sourceKey: (sourceKey = "1" = VoiceOver!)
+    await runCase("case1-AXSettings-sourceKey-1-no-portable", events, async () => {
       try {
         unmountGuidepupPreferences();
       } catch {}
+      const swiftCode = `
+import Foundation
+import ObjectiveC
+dlopen("/System/Library/PrivateFrameworks/AccessibilityUtilities.framework/AccessibilityUtilities", RTLD_NOW)
+dlopen("/System/Library/PrivateFrameworks/TextToSpeech.framework/TextToSpeech", RTLD_NOW)
+let axCls = NSClassFromString("AXSettings") as! NSObject.Type
+let ax = axCls.perform(NSSelectorFromString("sharedInstance"))!.takeUnretainedValue() as! NSObject
+typealias SetVoiceFn = @convention(c) (AnyObject, Selector, NSString, NSString, NSString) -> Void
+let sel = NSSelectorFromString("setSpeechVoiceIdentifier:forLanguage:sourceKey:")
+let imp = ax.method(for: sel)!
+let fn = unsafeBitCast(imp, to: SetVoiceFn.self)
+fn(ax, sel, "${voiceId}" as NSString, "en-US" as NSString, "1" as NSString)
+fn(ax, sel, "${voiceId}" as NSString, "en" as NSString, "1" as NSString)
+print("AXSettings selectedSpeechVoiceIdentifiersForSourceKey(1):", ax.perform(NSSelectorFromString("selectedSpeechVoiceIdentifiersForSourceKey:"), with: "1")?.takeUnretainedValue() as Any)
+`;
+      console.log(run("swift", ["-e", swiftCode], { timeout: 15000 }));
       console.log(
-        "  defaults write:",
-        run("defaults", [
-          "write",
-          "com.apple.Accessibility",
-          "SpeechVoiceIdentifierForLanguage",
-          `{2 = {en = "${voiceId}";};}`,
-        ]),
-      );
-      run("killall", ["cfprefsd"]);
-      await delay(500);
-      console.log(
-        "  Accessibility read:",
+        "  Accessibility SpeechVoiceIdentifierForLanguage:\n",
         run("defaults", ["read", "com.apple.Accessibility", "SpeechVoiceIdentifierForLanguage"]),
       );
+      console.log(
+        "  SpeakSelection VoiceOverDefaultVoiceSelections:\n",
+        run("defaults", ["read", "com.apple.SpeakSelection", "VoiceOverDefaultVoiceSelections"]),
+      );
+
       await terminateVoiceOverProcess();
       await waitForNotRunning();
-      await startVO();
+      await startVO({ timeout: 20000 });
+      await delay(1500);
+      console.log("  VO output:", speakWithVoiceOver("hello from case 1 AXSettings source 1"));
       await delay(2000);
-      console.log("  VO output:", speakWithVoiceOver("hello from case 1 bocoup baseline"));
-      await delay(2000);
-      console.log("  VO last phrase:", run("/usr/bin/osascript", ["-e", 'tell application "VoiceOver" to return content of last phrase']));
       await terminateVoiceOverProcess();
       await waitForNotRunning();
     });
 
-    // Case 2: Guidepup portable prefs with SCRVoiceIdentifier ONLY (no Accessibility key)
-    await runCase("case2-guidepup-scr-only", events, async () => {
+    // Case 2: Guidepup voiceOver.start() WITH AXSettings sourceKey=1 already set AND SCRVoiceIdentifier set
+    await runCase("case2-guidepup-plus-AXSettings-sourceKey-1", events, async () => {
+      await voiceOver.start({
+        timeout: 20000,
+        settings: {
+          [SCR_VOICE_DEFAULT]: voiceId,
+          [SCR_VOICE_EN]: voiceId,
+          [SCR_VOICE_EN_US]: voiceId,
+        },
+      });
+      console.log("  VO output:", speakWithVoiceOver("hello from case 2 guidepup plus AXSettings"));
+      await delay(1500);
+      await voiceOver.next();
+      console.log("  spokenPhraseLog:", await voiceOver.spokenPhraseLog());
+      await voiceOver.stop();
+    });
+
+    // Case 3: Guidepup voiceOver.start() with AXSettings CLEARED, ONLY SCRVoiceIdentifier (default + en + en-US)
+    await runCase("case3-guidepup-scr-all-keys-only", events, async () => {
       run("defaults", ["delete", "com.apple.Accessibility", "SpeechVoiceIdentifierForLanguage"]);
-      run("killall", ["cfprefsd"]);
-      await delay(500);
+      run("defaults", ["delete", "com.apple.SpeakSelection", "VoiceOverDefaultVoiceSelections"]);
       await voiceOver.start({
+        timeout: 20000,
         settings: {
-          [SCR_VOICE_KEY]: voiceId,
+          [SCR_VOICE_DEFAULT]: voiceId,
+          [SCR_VOICE_EN]: voiceId,
+          [SCR_VOICE_EN_US]: voiceId,
         },
       });
-      console.log("  getSetting:", voiceOver.getSetting(SCR_VOICE_KEY));
-      console.log("  VO output:", speakWithVoiceOver("hello from case 2 scr only"));
+      console.log("  VO output:", speakWithVoiceOver("hello from case 3 scr all keys only"));
       await delay(1500);
       await voiceOver.next();
       console.log("  spokenPhraseLog:", await voiceOver.spokenPhraseLog());
       await voiceOver.stop();
     });
 
-    // Case 3: Guidepup portable prefs with BOTH SCRVoiceIdentifier AND Accessibility key
-    await runCase("case3-guidepup-both", events, async () => {
-      run("defaults", [
-        "write",
-        "com.apple.Accessibility",
-        "SpeechVoiceIdentifierForLanguage",
-        `{2 = {en = "${voiceId}";};}`,
-      ]);
-      run("killall", ["cfprefsd"]);
-      await delay(500);
-      await voiceOver.start({
-        settings: {
-          [SCR_VOICE_KEY]: voiceId,
-        },
-      });
-      console.log("  getSetting:", voiceOver.getSetting(SCR_VOICE_KEY));
-      console.log("  VO output:", speakWithVoiceOver("hello from case 3 both"));
+    // Case 4: Guidepup voiceOver.start() with AXSettings sourceKey=1 set, NO SCRVoiceIdentifier override (default daniel.premium in DMG)
+    await runCase("case4-guidepup-default-dmg-plus-AXSettings-sourceKey-1", events, async () => {
+      const swiftCode = `
+import Foundation
+import ObjectiveC
+dlopen("/System/Library/PrivateFrameworks/AccessibilityUtilities.framework/AccessibilityUtilities", RTLD_NOW)
+dlopen("/System/Library/PrivateFrameworks/TextToSpeech.framework/TextToSpeech", RTLD_NOW)
+let axCls = NSClassFromString("AXSettings") as! NSObject.Type
+let ax = axCls.perform(NSSelectorFromString("sharedInstance"))!.takeUnretainedValue() as! NSObject
+typealias SetVoiceFn = @convention(c) (AnyObject, Selector, NSString, NSString, NSString) -> Void
+let sel = NSSelectorFromString("setSpeechVoiceIdentifier:forLanguage:sourceKey:")
+let fn = unsafeBitCast(ax.method(for: sel)!, to: SetVoiceFn.self)
+fn(ax, sel, "${voiceId}" as NSString, "en-US" as NSString, "1" as NSString)
+fn(ax, sel, "${voiceId}" as NSString, "en" as NSString, "1" as NSString)
+`;
+      run("swift", ["-e", swiftCode], { timeout: 15000 });
+      await voiceOver.start({ timeout: 20000 });
+      console.log("  VO output:", speakWithVoiceOver("hello from case 4 default dmg plus AXSettings"));
       await delay(1500);
       await voiceOver.next();
       console.log("  spokenPhraseLog:", await voiceOver.spokenPhraseLog());
       await voiceOver.stop();
-    });
-
-    // Case 4: Guidepup portable prefs with SCRVoiceIdentifier REMOVED + Accessibility key set
-    await runCase("case4-guidepup-removed-scr-plus-accessibility", events, async () => {
-      run("defaults", [
-        "write",
-        "com.apple.Accessibility",
-        "SpeechVoiceIdentifierForLanguage",
-        `{2 = {en = "${voiceId}";};}`,
-      ]);
-      await terminateVoiceOverProcess();
-      await waitForNotRunning();
-      mountGuidepupPreferences();
-      console.log("  plutil remove SCRVoiceIdentifier:", run("plutil", ["-remove", SCR_VOICE_KEY, DEFAULT_PLIST]));
-      console.log("  plutil remove SCRCustom:", run("plutil", ["-remove", SCR_CUSTOM_KEY, DEFAULT_PLIST]));
-      run("killall", ["cfprefsd"]);
-      await delay(500);
-      await startVO();
-      await delay(2000);
-      console.log("  VO output:", speakWithVoiceOver("hello from case 4 removed scr"));
-      await delay(2000);
-      console.log("  VO last phrase:", run("/usr/bin/osascript", ["-e", 'tell application "VoiceOver" to return content of last phrase']));
-      await terminateVoiceOverProcess();
-      await waitForNotRunning();
-      try {
-        unmountGuidepupPreferences();
-      } catch {}
-    });
-
-    // Case 5: Accessibility key with en-US + default + voiceId, NO portable prefs
-    await runCase("case5-bocoup-en-US-and-domain-check", events, async () => {
-      run("defaults", [
-        "write",
-        "com.apple.Accessibility",
-        "SpeechVoiceIdentifierForLanguage",
-        `{2 = {en = "${voiceId}"; "en-US" = "${voiceId}";}; 1 = {en = "${voiceId}"; "en-US" = "${voiceId}";};}`,
-      ]);
-      run("killall", ["cfprefsd"]);
-      await delay(500);
-      await terminateVoiceOverProcess();
-      await waitForNotRunning();
-      await startVO();
-      await delay(2000);
-      console.log("  VO output:", speakWithVoiceOver("hello from case 5 en-US"));
-      await delay(2000);
-      console.log("  VO last phrase:", run("/usr/bin/osascript", ["-e", 'tell application "VoiceOver" to return content of last phrase']));
-      await terminateVoiceOverProcess();
-      await waitForNotRunning();
     });
   } finally {
     server.close();

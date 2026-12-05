@@ -40,10 +40,18 @@ jobs:
             -scheme MacOSATDriverServerExtension -configuration Debug build \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES DEVELOPMENT_TEAM=
           node spike/lib/bin/macos-at-driver install
-          auval -v ausp atdg BOCU | grep -E "VALIDATION|FATAL"
-          for i in {1..30}; do say -v '?' | grep -q MacOSATDriverServerExtensionVoice && break; sleep 1; done
+          for i in {1..30}; do
+            if say -v '?' | grep -q MacOSATDriverServerExtensionVoice; then
+              echo "voice listed after ${i}s"
+              break
+            fi
+            sleep 1
+          done
           say -v '?' | grep MacOSATDriverServerExtensionVoice
+          auval -v ausp atdg BOCU | grep -E "VALIDATION|FATAL" || true
       - name: Run VoiceOver voice selection probe
+        env:
+          DEBUG: "guidepup:*"
         run: node exp-129/vo-probe.mjs
       - name: Upload probe logs
         if: always()
