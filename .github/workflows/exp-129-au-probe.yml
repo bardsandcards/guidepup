@@ -15,30 +15,40 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-26, xcode-27]
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: 24
       - run: sw_vers && csrutil status
-      - name: Build cmorten's spike (ad-hoc, as its CI does)
+      - name: Install and build guidepup
+        run: |
+          npm ci
+          npm run build
+      - name: Setup VoiceOver environment and preferences
+        run: |
+          npx @guidepup/setup setup --ci
+          npx @guidepup/setup install voiceover
+      - name: Build and install cmorten's macos-at-driver-server spike (991bbb9)
         run: |
           git clone -q https://github.com/guidepup/macos-at-driver-server.git spike
-          git -C spike checkout -q 8fed5d3
+          git -C spike checkout -q 991bbb9
+          npm --prefix spike ci
           xcodebuild -quiet \
             -project spike/src/MacOSATDriverServer/MacOSATDriverServer.xcodeproj \
             -scheme MacOSATDriverServerExtension -configuration Debug build \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES DEVELOPMENT_TEAM=
-      - name: Fetch Bocoup 0.1.2
-        run: |
-          mkdir bocoup
-          curl -fsSL https://registry.npmjs.org/@bocoup/macos-at-driver-server/-/macos-at-driver-server-0.1.2.tgz | tar xz -C bocoup
-      - name: Probe before guidepup setup
-        run: |
-          zsh exp-129/probe.sh spike/src/MacOSATDriverServer/Build/Debug/MacOSATDriverServer.app spike-before-setup
-          zsh exp-129/probe.sh bocoup/package/MacOSATDriverServer/Build/Debug/MacOSATDriverServer.app bocoup-before-setup
-      - run: npx @guidepup/setup setup --ci
-      - name: Probe after guidepup setup
-        run: |
-          zsh exp-129/probe.sh spike/src/MacOSATDriverServer/Build/Debug/MacOSATDriverServer.app spike-after-setup
-          zsh exp-129/probe.sh bocoup/package/MacOSATDriverServer/Build/Debug/MacOSATDriverServer.app bocoup-after-setup
+          node spike/lib/bin/macos-at-driver install
+          auval -v ausp atdg BOCU | grep -E "VALIDATION|FATAL"
+          for i in {1..30}; do say -v '?' | grep -q MacOSATDriverServerExtensionVoice && break; sleep 1; done
+          say -v '?' | grep MacOSATDriverServerExtensionVoice
+      - name: Run VoiceOver voice selection probe
+        run: node exp-129/vo-probe.mjs
+      - name: Upload probe logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: vo-probe-logs-${{ matrix.os }}
+          path: /tmp/vo-probe-*.log
+          if-no-files-found: warn
