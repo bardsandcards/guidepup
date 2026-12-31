@@ -1,5 +1,11 @@
 import { addTeardownHandler, removeTeardownHandler } from "../../teardown";
 import {
+  applySpeechDefaults,
+  registerSpeechApp,
+  SPEECH_SETTINGS,
+  SpeechStream,
+} from "./speech";
+import {
   ERR_VOICE_OVER_ALREADY_RUNNING,
   ERR_VOICE_OVER_CANNOT_BE_STARTED,
   ERR_VOICE_OVER_NOT_RUNNING,
@@ -83,6 +89,16 @@ export class VoiceOver extends BaseScreenReader implements IScreenReader {
   #client!: VoiceOverClient;
 
   /**
+   * Phrases VoiceOver speaks, when the Guidepup voice is in use.
+   */
+  #speechStream: SpeechStream | null = null;
+
+  /**
+   * Puts the user's own speech settings back.
+   */
+  #restoreSpeechDefaults: (() => Promise<void>) | null = null;
+
+  /**
    * VoiceOver caption APIs.
    */
   #caption!: VoiceOverCaption;
@@ -148,6 +164,30 @@ export class VoiceOver extends BaseScreenReader implements IScreenReader {
   };
 
   /**
+   * Set up the Guidepup voice. Call before the preferences are mounted, which
+   * restarts the preferences daemon: macOS then holds up anything that reads
+   * or writes preferences for up to 10s.
+   */
+  #startSpeechStream = async (appPath: string): Promise<void> => {
+    await registerSpeechApp(appPath);
+
+    this.#restoreSpeechDefaults = applySpeechDefaults();
+    this.#speechStream = new SpeechStream();
+
+    await this.#speechStream.start(appPath);
+  };
+
+  #stopSpeechStream = async (): Promise<void> => {
+    const restoreSpeechDefaults = this.#restoreSpeechDefaults;
+
+    this.#restoreSpeechDefaults = null;
+    this.#speechStream?.stop();
+    this.#speechStream = null;
+
+    await restoreSpeechDefaults?.();
+  };
+
+  /**
    * Attempt to stop VoiceOver and teardown preferences when the process is terminating.
    */
   #teardownAfterTermination = async (): Promise<void> => {
@@ -160,6 +200,12 @@ export class VoiceOver extends BaseScreenReader implements IScreenReader {
       } catch {
         // Best effort only.
       }
+    }
+
+    try {
+      await this.#stopSpeechStream();
+    } catch {
+      // Best effort only.
     }
 
     try {
@@ -436,7 +482,18 @@ export class VoiceOver extends BaseScreenReader implements IScreenReader {
         }
       }
 
-      mountGuidepupPreferences(options?.settings);
+      // Prototype: opt in by pointing at an installed GuidepupSpeech.app.
+      const speechAppPath = process.env.GUIDEPUP_SPEECH_APP;
+
+      if (speechAppPath) {
+        await this.#startSpeechStream(speechAppPath);
+      }
+
+      mountGuidepupPreferences(
+        speechAppPath
+          ? { ...options?.settings, ...SPEECH_SETTINGS }
+          : options?.settings,
+      );
 
       for (let attempt = 0; attempt < VoiceOver.#START_ATTEMPTS; attempt++) {
         try {
@@ -467,7 +524,7 @@ export class VoiceOver extends BaseScreenReader implements IScreenReader {
       }
     }
 
-    this.#client = new VoiceOverClient(options);
+    this.#client = new VoiceOverClient(options, this.#speechStream);
     this.#caption = new VoiceOverCaption(this.#client);
     this.#commander = new VoiceOverCommander(this.#client);
     this.#cursor = new VoiceOverCursor(this.#client);
@@ -526,6 +583,7 @@ export class VoiceOver extends BaseScreenReader implements IScreenReader {
         }
       }
 
+      await this.#stopSpeechStream();
       unmountGuidepupPreferences();
       removeTeardownHandler(this.#teardownHandler);
 

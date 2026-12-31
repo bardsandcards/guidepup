@@ -1,5 +1,11 @@
 import { addTeardownHandler, removeTeardownHandler } from "../../teardown";
 import {
+  applySpeechDefaults,
+  registerSpeechApp,
+  SPEECH_SETTINGS,
+  SpeechStream,
+} from "./speech";
+import {
   ERR_VOICE_OVER_ALREADY_RUNNING,
   ERR_VOICE_OVER_CANNOT_BE_STARTED,
   ERR_VOICE_OVER_NOT_RUNNING,
@@ -63,6 +69,12 @@ jest.mock("./preferences", () => ({
   isGuidepupPreferencesMounted: jest.fn(),
   mountGuidepupPreferences: jest.fn(),
   unmountGuidepupPreferences: jest.fn(),
+}));
+jest.mock("./speech", () => ({
+  applySpeechDefaults: jest.fn(),
+  registerSpeechApp: jest.fn(),
+  SPEECH_SETTINGS: { voice: "test-voice" },
+  SpeechStream: jest.fn(),
 }));
 jest.mock("./VoiceOverClient", () => ({
   VoiceOverClient: jest.fn(),
@@ -309,6 +321,70 @@ describe("VoiceOver", () => {
       });
     });
 
+    describe("when the Guidepup voice is used", () => {
+      const speechAppPathDummy = "/test/GuidepupSpeech.app";
+      const speechStreamStub = { start: jest.fn(), stop: jest.fn() };
+      const restoreSpeechDefaults = jest.fn();
+
+      beforeEach(() => {
+        process.env.GUIDEPUP_SPEECH_APP = speechAppPathDummy;
+
+        jest
+          .mocked(SpeechStream)
+          .mockImplementation(() => speechStreamStub as never);
+        jest.mocked(applySpeechDefaults).mockReturnValue(restoreSpeechDefaults);
+      });
+
+      afterEach(() => {
+        delete process.env.GUIDEPUP_SPEECH_APP;
+      });
+
+      it("should set the voice up before the preferences are mounted", async () => {
+        jest.mocked(mountGuidepupPreferences).mockImplementation(() => {
+          expect(registerSpeechApp).toHaveBeenCalledWith(speechAppPathDummy);
+          expect(applySpeechDefaults).toHaveBeenCalled();
+        });
+
+        await vo.start();
+
+        expect(mountGuidepupPreferences).toHaveBeenCalled();
+      });
+
+      it("should capture what the voice is given to speak", async () => {
+        await vo.start({ settings: { rate: 100, voice: "test-other" } });
+
+        expect(mountGuidepupPreferences).toHaveBeenCalledWith({
+          rate: 100,
+          ...SPEECH_SETTINGS,
+        });
+        expect(speechStreamStub.start).toHaveBeenCalledWith(speechAppPathDummy);
+        expect(VoiceOverClient).toHaveBeenCalledWith(
+          expect.anything(),
+          speechStreamStub,
+        );
+      });
+
+      it("should put the user's own settings back on stop", async () => {
+        await vo.start();
+        await vo.stop();
+
+        expect(speechStreamStub.stop).toHaveBeenCalled();
+        expect(restoreSpeechDefaults).toHaveBeenCalledTimes(1);
+      });
+
+      it("should put the user's own settings back when it cannot start", async () => {
+        speechStreamStub.start.mockRejectedValueOnce(new Error("test-error"));
+        restoreSpeechDefaults.mockRejectedValueOnce(new Error("test-error"));
+
+        await expect(vo.start()).rejects.toThrow(
+          ERR_VOICE_OVER_CANNOT_BE_STARTED,
+        );
+
+        expect(restoreSpeechDefaults).toHaveBeenCalledTimes(1);
+        expect(unmountGuidepupPreferences).toHaveBeenCalled();
+      });
+    });
+
     describe("when VoiceOver is supported", () => {
       describe("when VoiceOver is not running", () => {
         beforeEach(async () => {
@@ -357,7 +433,7 @@ describe("VoiceOver", () => {
         });
 
         it("should construct a VoiceOver Client instance", () => {
-          expect(VoiceOverClient).toHaveBeenCalledWith(options);
+          expect(VoiceOverClient).toHaveBeenCalledWith(options, null);
         });
 
         it("should construct a caption instance", () => {

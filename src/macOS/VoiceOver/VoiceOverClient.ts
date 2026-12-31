@@ -6,6 +6,7 @@ import {
   SPOKEN_PHRASES_POLL_INTERVAL,
   SPOKEN_PHRASES_RETRY_COUNT,
 } from "./constants";
+import { SPEECH, type SpeechStream } from "./speech/SpeechStream";
 import { base } from "../../debug";
 import type { Capture } from "../../Capture";
 import { cleanSpokenPhrase } from "./cleanSpokenPhrase";
@@ -14,6 +15,7 @@ import { DEFAULT_CAPTURE } from "../../constants";
 import { ERR_VOICE_OVER_NOT_RUNNING } from "../errors";
 import { itemText as getItemText } from "./itemText";
 import { lastSpokenPhrase } from "./lastSpokenPhrase";
+import { SPEECH_DEBOUNCE_TIMEOUT } from "./speech/constants";
 
 const debug = base.extend("VoiceOverClient");
 
@@ -43,9 +45,14 @@ export class VoiceOverClient {
   // The last phrase itself, as a log entry joins all the phrases of a capture.
   // Clearing the log keeps it.
   #previousSpokenPhrase = "";
+  #speechStream: SpeechStream | null;
 
-  constructor(options?: Pick<CommandOptions, "capture">) {
+  constructor(
+    options?: Pick<CommandOptions, "capture">,
+    speechStream: SpeechStream | null = null,
+  ) {
     this.#capture = options?.capture ?? DEFAULT_CAPTURE;
+    this.#speechStream = speechStream;
   }
 
   /**
@@ -174,19 +181,29 @@ export class VoiceOverClient {
         throw new Error(ERR_VOICE_OVER_NOT_RUNNING);
       }
 
+      const capture = options?.capture ?? this.#capture;
+      const speech =
+        capture && this.#speechStream
+          ? this.#listenForSpokenPhrases(this.#speechStream, capture)
+          : null;
+
       debug("executing action");
-      const result = await action();
+      const result = await action().catch((error) => {
+        speech?.stop();
+
+        throw error;
+      });
       debug("action completed");
 
       let itemText: string;
       let spokenPhrase: string;
 
-      if (options?.capture ?? this.#capture) {
+      if (capture) {
         debug("executing polling for item text and spoken phrases");
 
         [itemText, spokenPhrase] = await Promise.all([
           this.#pollForItemText(),
-          this.#pollForSpokenPhrases(options),
+          speech ? speech.settled() : this.#pollForSpokenPhrases(options),
         ]);
 
         debug("polling for item text and spoken phrases completed");
@@ -206,6 +223,55 @@ export class VoiceOverClient {
       this.#inFlight = null;
       this.#processQueue();
     }
+  }
+
+  /**
+   * Collect the phrases spoken from now until they settle: after the first one
+   * for "initial" capture, otherwise once no more arrive for a while.
+   */
+  #listenForSpokenPhrases(
+    speechStream: SpeechStream,
+    capture: CommandOptions["capture"],
+  ) {
+    const phrases: string[] = [];
+    let onPhrase: () => void = () => {};
+
+    const handler = (phrase: string) => {
+      phrases.push(phrase);
+      onPhrase();
+    };
+
+    const stop = () => {
+      speechStream.off(SPEECH, handler);
+    };
+
+    speechStream.on(SPEECH, handler);
+
+    const settled = async (): Promise<string> => {
+      await new Promise<void>((resolve) => {
+        let timeoutId = setTimeout(resolve, SPEECH_DEBOUNCE_TIMEOUT);
+
+        onPhrase = () => {
+          clearTimeout(timeoutId);
+
+          if (capture === "initial") {
+            resolve();
+          } else {
+            timeoutId = setTimeout(resolve, SPEECH_DEBOUNCE_TIMEOUT);
+          }
+        };
+
+        if (phrases.length) {
+          onPhrase();
+        }
+      });
+
+      stop();
+
+      return (capture === "initial" ? phrases.slice(0, 1) : phrases).join(". ");
+    };
+
+    return { settled, stop };
   }
 
   async #pollForItemText() {

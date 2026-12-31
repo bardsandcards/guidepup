@@ -6,6 +6,11 @@ export const ERR_VOICE_OVER_FAILED_TO_MOUNT_GUIDEPUP_PREFERENCES =
 export const ERR_VOICE_OVER_NOT_RUNNING = "VoiceOver not running";
 export const ERR_VOICE_OVER_CANNOT_BE_STARTED = "VoiceOver cannot be started";
 
+export const ERR_VOICE_OVER_SPEECH_REGISTER =
+  "Unable to register the Guidepup speech extension";
+export const ERR_VOICE_OVER_SPEECH_STREAM =
+  "Unable to listen to the Guidepup speech extension";
+
 export const ERR_VOICE_OVER_RUNNING_TIMEOUT =
   "Timed out waiting for VoiceOver to be running";
 export const ERR_VOICE_OVER_NOT_RUNNING_TIMEOUT =

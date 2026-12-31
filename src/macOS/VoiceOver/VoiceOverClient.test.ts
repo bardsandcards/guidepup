@@ -1,6 +1,8 @@
+import { SPEECH, type SpeechStream } from "./speech/SpeechStream";
 import { cleanSpokenPhrase } from "./cleanSpokenPhrase";
 import { delay } from "../../delay";
 import { ERR_VOICE_OVER_NOT_RUNNING } from "../errors";
+import { EventEmitter } from "node:events";
 import { itemText } from "./itemText";
 import { lastSpokenPhrase } from "./lastSpokenPhrase";
 import { MAX_SPOKEN_PHRASES_POLL_COUNT } from "./constants";
@@ -16,6 +18,9 @@ jest.mock("./constants", () => ({
   SPOKEN_PHRASES_POLL_INTERVAL: 0,
   SPOKEN_PHRASES_RETRY_COUNT: 1,
   MAX_SPOKEN_PHRASES_POLL_COUNT: 4,
+}));
+jest.mock("./speech/constants", () => ({
+  SPEECH_DEBOUNCE_TIMEOUT: 50,
 }));
 jest.mock("./itemText", () => ({
   itemText: jest.fn(),
@@ -39,6 +44,86 @@ describe("VoiceOverClient", () => {
       .mockImplementation((phrase) => `cleaned_${phrase}`);
     jest.mocked(itemText).mockResolvedValue(itemTextDummy);
     jest.mocked(lastSpokenPhrase).mockResolvedValue(lastSpokenPhraseDummy);
+  });
+
+  describe("when there is a speech stream", () => {
+    let speechStream: SpeechStream;
+    let say: (phrase: string) => void;
+
+    beforeEach(() => {
+      speechStream = new EventEmitter() as SpeechStream;
+      say = speechStream.emit.bind(speechStream, SPEECH);
+      voiceOverClient = new VoiceOverClient({ capture: true }, speechStream);
+    });
+
+    afterEach(() => {
+      expect(speechStream.listenerCount(SPEECH)).toBe(0);
+    });
+
+    it.each`
+      capture      | expected
+      ${true}      | ${"during. after"}
+      ${"initial"} | ${"during"}
+      ${false}     | ${""}
+    `(
+      "should capture $expected when capture is $capture",
+      async ({ capture, expected }) => {
+        say("before");
+
+        const { spokenPhrase } = await voiceOverClient.enqueueAndTap(
+          async () => {
+            say("during");
+            setTimeout(say, 10, "after");
+          },
+          { capture },
+        );
+
+        expect(spokenPhrase).toBe(expected);
+        expect(lastSpokenPhrase).not.toHaveBeenCalled();
+      },
+    );
+
+    it("should wait for the first phrase when it comes after the action", async () => {
+      const { spokenPhrase } = await voiceOverClient.enqueueAndTap(
+        async () => {
+          setTimeout(say, 10, "after");
+        },
+        { capture: "initial" },
+      );
+
+      expect(spokenPhrase).toBe("after");
+    });
+
+    it("should capture nothing when nothing is spoken", async () => {
+      const { spokenPhrase } = await voiceOverClient.enqueueAndTap(
+        async () => {},
+      );
+
+      expect(spokenPhrase).toBe("");
+    });
+
+    it("should stop listening when the action fails", async () => {
+      const mockError = new Error("test-error");
+
+      await expect(
+        voiceOverClient.enqueueAndTap(async () => {
+          throw mockError;
+        }),
+      ).rejects.toBe(mockError);
+    });
+
+    it("should throw the action's error when capture is off", async () => {
+      const mockError = new Error("test-error");
+
+      await expect(
+        voiceOverClient.enqueueAndTap(
+          async () => {
+            throw mockError;
+          },
+          { capture: false },
+        ),
+      ).rejects.toBe(mockError);
+    });
   });
 
   describe("when capture options are not provided", () => {
